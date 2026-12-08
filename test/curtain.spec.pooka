@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+
+module curtain_test
+
+import curtain.{Changes, Folder}
+import pooka/file
+import pooka/otp
+
+// Each test works in a folder of its own, because tests run at the same time.
+_fresh(name: String) -> String {
+  let root = "build/curtain-test/" + name
+  let _ = file.delete_all(root)
+  let assert Ok(Nil) = file.create_directories(root + "/deep/build")
+  root
+}
+
+test "a scan covers matching files, deeply or not" {
+  let root = _fresh("scan")
+  let assert Ok(Nil) = file.write(root + "/a.md", "a")
+  let assert Ok(Nil) = file.write(root + "/b.txt", "b")
+  let assert Ok(Nil) = file.write(root + "/deep/c.md", "c")
+  let assert Ok(Nil) = file.write(root + "/deep/build/skipped.md", "d")
+  let options = curtain.defaults()
+  let shallow = curtain.scan([Folder(root, False, [".md"])], options)
+  assert shallow.files.keys() == [root + "/a.md"]
+  let deep = curtain.scan([Folder(root, True, [])], options)
+  assert curtain.compare(curtain.Snapshot(deep.files), deep).created == []
+  let all = curtain.compare(curtain.scan([], options), deep)
+  assert all.created == [root + "/a.md", root + "/b.txt", root + "/deep/c.md"]
+}
+
+test "comparing looks finds created, modified and deleted files" {
+  let root = _fresh("compare")
+  let folders = [Folder(root, True, [])]
+  let options = curtain.defaults()
+  let assert Ok(Nil) = file.write(root + "/keep.txt", "same")
+  let assert Ok(Nil) = file.write(root + "/edit.txt", "one")
+  let assert Ok(Nil) = file.write(root + "/gone.txt", "bye")
+  let before = curtain.scan(folders, options)
+  let assert Ok(Nil) = file.write(root + "/edit.txt", "two")
+  let assert Ok(Nil) = file.delete(root + "/gone.txt")
+  let assert Ok(Nil) = file.write(root + "/new.txt", "hi")
+  let changes = curtain.compare(before, curtain.scan(folders, options))
+  assert changes == Changes(
+    [root + "/new.txt"],
+    [root + "/edit.txt"],
+    [root + "/gone.txt"]
+  )
+  assert curtain.all(changes) == [
+    root + "/edit.txt",
+    root + "/gone.txt",
+    root + "/new.txt",
+  ]
+  assert !curtain.is_empty(changes)
+  assert curtain.is_empty(curtain.compare(before, before))
+}
+
+test "contents catch an edit that keeps the size" {
+  let root = _fresh("contents")
+  let folders = [Folder(root, False, [])]
+  let assert Ok(Nil) = file.write(root + "/note.txt", "abc")
+  let before = curtain.scan(folders, curtain.defaults())
+  let assert Ok(Nil) = file.write(root + "/note.txt", "xyz")
+  let after = curtain.scan(folders, curtain.defaults())
+  assert curtain.compare(before, after).modified == [root + "/note.txt"]
+}
+
+test "metadata detection sees size changes" {
+  let root = _fresh("metadata")
+  let folders = [Folder(root, False, [])]
+  let options = curtain.Options(300, 100, curtain.Detection.Metadata, [])
+  let assert Ok(Nil) = file.write(root + "/note.txt", "abc")
+  let before = curtain.scan(folders, options)
+  let assert Ok(Nil) = file.write(root + "/note.txt", "abcdef")
+  assert curtain.compare(before, curtain.scan(folders, options)).modified == [
+    root + "/note.txt",
+  ]
+}
+
+test "a missing folder is simply empty" {
+  let snapshot = curtain.scan(
+    [Folder("build/curtain-test/none", True, [])],
+    curtain.defaults()
+  )
+  assert snapshot.files.keys() == []
+}
+
+test "a running watcher reports a burst of changes once" {
+  let root = _fresh("watch")
+  let reports: otp.Subject(Changes) = otp.new_subject()
+  let watcher = curtain.start(
+    [Folder(root, True, [".md"])],
+    curtain.Options(20, 150, curtain.Detection.Contents, []),
+    fn(changes) { otp.send(reports, changes) }
+  )
+  let assert Ok(Nil) = file.write(root + "/one.md", "1")
+  otp.sleep(40)
+  let assert Ok(Nil) = file.write(root + "/two.md", "2")
+  let assert Ok(Nil) = file.write(root + "/ignored.txt", "x")
+  let assert Some(changes) = otp.receive(reports, 3000)
+  assert changes.created == [root + "/one.md", root + "/two.md"]
+  assert otp.receive(reports, 300) == None
+  let assert Ok(Nil) = file.delete(root + "/one.md")
+  let assert Some(later) = otp.receive(reports, 3000)
+  assert later.deleted == [root + "/one.md"]
+  curtain.stop(watcher)
+  let assert Ok(Nil) = file.write(root + "/three.md", "3")
+  assert otp.receive(reports, 400) == None
+}

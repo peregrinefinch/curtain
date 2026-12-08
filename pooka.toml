@@ -1,0 +1,14 @@
+name = "curtain"
+version = "1.0.0"
+description = "A polling file watcher for Pooka: created, modified and deleted files, reported once changes settle"
+authors = ["Peregrine Finch"]
+licences = ["Apache-2.0"]
+repository = { type = "github", user = "peregrinefinch", repo = "curtain" }
+links = [
+  { title = "Issues", href = "https://github.com/peregrinefinch/curtain/issues" },
+  { title = "Compiler", href = "https://github.com/pooka-lang/pooka" },
+]
+
+[dependencies]
+pooka_stdlib = ">= 0.5.0 and < 1.0.0"
+pooka_otp = ">= 1.3.0 and < 2.0.0"
